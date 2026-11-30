@@ -18,6 +18,7 @@ a guess without noticing.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import functools
 import math
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
@@ -245,6 +246,10 @@ class Decision:
     # an output directory there is a box to fill in for no reason: the page
     # hands back a bundle and whoever runs it chooses where it lands.
     needs_local_filesystem: bool = False
+    # A text answer that names a file, with the suffixes it may have. A
+    # terminal asks for its path; a browser, which has no path to give,
+    # offers a file to upload, keeps it, and ships it with the manifest.
+    file_types: tuple[str, ...] = ()
 
     @property
     def subject(self) -> "ResidueTarget":
@@ -280,6 +285,7 @@ class Decision:
             "minimum": self.minimum,
             "maximum": self.maximum,
             "needs_local_filesystem": self.needs_local_filesystem,
+            "file_types": list(self.file_types),
         }
 
 
@@ -2351,12 +2357,50 @@ def _ligand_decisions(
                 Choice(
                     "user_mol2",
                     "Supply my own mol2",
-                    "You provide charges in a mol2 file; also set user_mol2.",
+                    "Charges from a mol2 file of yours, which the next question asks for.",
                 ),
             ),
             when=(Condition(include_id, ("true",)),),
             targets=targets,
             focus="targets",
+        ),
+        Decision(
+            id=f"ligand.{ligand_id}.user_mol2",
+            section="ligands",
+            question=f"mol2 file with the charges for {display}",
+            kind="text",
+            default=None,
+            requires_user_input=True,
+            why=(
+                "mdprep takes this residue's charges from the mol2 atom for "
+                "atom, in order, and its atom types with them. So the mol2 has "
+                "to list exactly the atoms this residue has in the structure, "
+                "hydrogens included, in the same order and at the same "
+                "coordinates (within 0.05 A), and its charges have to add up "
+                "to the net charge above. The pose's own mol2, written with "
+                "all its hydrogens, is the one that fits. In a terminal, give "
+                "the file's path, as for the structure."
+            ),
+            evidence=evidence
+            + (
+                (
+                    f"The input has {input_hydrogens} hydrogens on this residue, "
+                    "and the mol2 has to have the same ones.",
+                )
+                if input_hydrogens
+                else (
+                    "No hydrogens are present on this residue in the input, so "
+                    "a mol2 with hydrogens does not fit it: the structure has "
+                    "to carry them too.",
+                )
+            ),
+            targets=targets,
+            focus="targets",
+            when=(
+                Condition(include_id, ("true",)),
+                Condition(f"ligand.{ligand_id}.charge_method", ("user_mol2",)),
+            ),
+            file_types=(".mol2",),
         ),
     ]
     return decisions
@@ -3793,9 +3837,67 @@ def answer_conflicts(plan: DecisionPlan, answers: Mapping[str, Any]) -> Decision
         _require_buildable_residues(plan, shared)
         _require_one_bonded_fit(plan, shared, bonded)
         _require_a_fit_for_fitted_cofactors(plan, shared)
+        _require_fitting_user_mol2(plan, reachable)
     except DecisionError as exc:
         return exc
     return None
+
+
+def _require_fitting_user_mol2(plan: DecisionPlan, answers: Mapping[str, Any]) -> None:
+    """Refuse a ligand's mol2 that preparation would refuse, at its question.
+
+    Read from where the answer says, as preparation will read it: a terminal
+    gives a path, a browser the place it put the upload. Checked against the
+    residue as the input has it, hydrogens and all, because those are the
+    atoms the charges go onto.
+    """
+
+    from mdprep.ambertools.mol2 import Mol2Error, check_user_mol2, read_mol2
+
+    for decision in plan.decisions:
+        if not decision.id.endswith(".user_mol2") or not answers.get(decision.id):
+            continue
+        residue_id = _residue_id_of(decision.subject)
+        label = residue_id.display()
+        path = Path(str(answers[decision.id]))
+        if not path.is_file():
+            raise DecisionError(
+                f"There is no file {path} to take {label}'s charges from.",
+                decision_id=decision.id,
+            )
+        residue = _input_residue(plan, residue_id)
+        if residue is None:
+            continue
+        net_charge = answers.get(decision.id.rsplit(".", 1)[0] + ".net_charge")
+        try:
+            check_user_mol2(
+                read_mol2(path),
+                residue.atoms,
+                label=label,
+                net_charge=int(net_charge) if net_charge is not None else None,
+            )
+        except Mol2Error as exc:
+            raise DecisionError(str(exc), decision_id=decision.id) from exc
+
+
+def _input_residue(plan: DecisionPlan, residue_id: ResidueId) -> ResidueRecord | None:
+    """A residue as the input file has it, with the hydrogens it arrived with."""
+
+    path = Path(plan.structure_path)
+    if not path.is_file():
+        # Planned from a file since moved: preparation checks the mol2.
+        return None
+    structure = _read_input_structure(str(path), path.stat().st_mtime_ns)
+    return next((residue for residue in structure.residues if residue.id == residue_id), None)
+
+
+@functools.lru_cache(maxsize=2)
+def _read_input_structure(path: str, modified: int) -> PdbStructure:
+    # Keyed by the file's modification time as well: a front end asks again
+    # at every question, and a browser holds one file under one name.
+    from mdprep.structure.reader import read_structure
+
+    return read_structure(path)
 
 
 def _kept_chains(plan: DecisionPlan, chosen: str) -> list[str]:
@@ -3839,6 +3941,7 @@ LIGAND_PARAMETER_FIELDS = (
     "atom_types",
     "charge_method",
     "smiles",
+    "user_mol2",
 )
 
 # Residues to build under another name than the structure gives them: the
@@ -4469,6 +4572,8 @@ def _ligand_blocks(
         smiles = resolved.get(f"ligand.{ligand_id}.smiles")
         if smiles:
             blocks[-1]["smiles"] = smiles
+        if blocks[-1]["charge_method"] == "user_mol2":
+            blocks[-1]["user_mol2"] = resolved[f"ligand.{ligand_id}.user_mol2"]
 
     return blocks
 

@@ -121,8 +121,9 @@ try {
     );
     if (done) break;
     const question = await page.evaluate(() => {
-      const text = document.getElementById("question-text").textContent;
-      const match = window.mdprepState.plan.decisions.find((d) => d.question === text);
+      const node = document.getElementById("question-text");
+      const text = node.textContent;
+      const match = window.mdprepState.plan.decisions.find((d) => d.id === node.dataset.decisionId);
       return {
         id: match ? match.id : null,
         text,
