@@ -36,6 +36,8 @@ INTERPRETER_HOOKS = {"sitecustomize", "usercustomize"}
 PLANNING_IMPORTS = (
     "import mdprep.config.decisions\n"
     "import mdprep.workflows.wizard\n"
+    # Imported when a ligand's mol2 is checked at its question.
+    "import mdprep.ambertools.mol2\n"
 )
 
 

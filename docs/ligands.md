@@ -205,6 +205,23 @@ Runs AmberTools `antechamber` and `parmchk2`.
 Validates a user mol2 against the extracted ligand. If `user_frcmod` is not
 provided, `parmchk2` is required.
 
+The charges are taken atom for atom, in order, so the mol2 has to list exactly
+the residue's atoms, hydrogens included:
+- in the order the structure gives them, element by element;
+- at the structure's coordinates, within 0.05 A;
+- with charges adding up to `net_charge`, within 0.01 e (a smaller residual
+  goes on one atom).
+
+The pose's own mol2, written with all its hydrogens, is the one that fits. A
+residue the structure gives no hydrogens cannot take a mol2 that has them: the
+structure has to carry them too.
+
+The builders ask for the file once "Supply my own mol2" is chosen as the
+charge method, and refuse it at that question when it breaks one of these
+rules. `mdprep init --interactive` asks for its path. The web builder asks
+for the file itself, keeps it as `ligands/<id>.mol2`, names it so in the
+manifest, and puts it in the bundle beside the manifest.
+
 ## PySCF Charge Methods
 
 `gas_resp_pyscf` performs a gas-phase PySCF single point, evaluates a layered

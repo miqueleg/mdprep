@@ -17,6 +17,13 @@ class Mol2Error(ValueError):
     """Raised when a mol2 file cannot be parsed or validated safely."""
 
 
+# How far a mol2's atoms may sit from the residue's, and its charges add up
+# away from the net charge, before it is refused as a description of some
+# other pose or molecule. A smaller charge residual is put on one atom.
+COORDINATE_TOLERANCE_ANGSTROM = 0.05
+CHARGE_SUM_TOLERANCE = 0.01
+
+
 @dataclass(frozen=True)
 class Mol2Atom:
     atom_id: int
@@ -184,17 +191,18 @@ def validate_and_write_final_mol2(
     if (
         ligand.preserve_coordinates
         and not ligand.allow_coordinate_changes
-        and coordinate_max_deviation > 0.05
+        and coordinate_max_deviation > COORDINATE_TOLERANCE_ANGSTROM
     ):
         raise Mol2Error(
             f"Ligand {ligand.id} mol2 coordinates deviate from extracted PDB by "
-            f"{coordinate_max_deviation:.3f} A; maximum allowed is 0.050 A."
+            f"{coordinate_max_deviation:.3f} A; maximum allowed is "
+            f"{COORDINATE_TOLERANCE_ANGSTROM:.3f} A."
         )
 
     charge_before = sum(atom.charge for atom in atoms)
     residual = ligand.net_charge - charge_before
     correction = 0.0
-    if abs(residual) > 0.01 + 1.0e-9:
+    if abs(residual) > CHARGE_SUM_TOLERANCE + 1.0e-9:
         raise Mol2Error(
             f"Ligand {ligand.id} mol2 charge sum {charge_before:.6f} differs from "
             f"target charge {ligand.net_charge} by {residual:.6f} e."
@@ -229,6 +237,56 @@ def validate_and_write_final_mol2(
         encoding="utf-8",
     )
     return result
+
+
+def check_user_mol2(
+    mol2: Mol2File,
+    residue_atoms: list[AtomRecord],
+    *,
+    label: str,
+    net_charge: int | None,
+) -> None:
+    """Refuse a user's mol2 that preparation would refuse for this residue.
+
+    The rules ``validate_and_write_final_mol2`` applies with a ligand's
+    default settings: one atom for each of the residue's, hydrogens
+    included, in the same order and element by element, where the residue
+    has them, and charges adding up to the net charge. Checked when the file
+    is given, so a front end can say so at its question rather than after
+    the protein has been protonated.
+    """
+
+    heavy = sum(1 for atom in residue_atoms if _element_from_pdb_atom(atom) != "H")
+    hydrogens = len(residue_atoms) - heavy
+    if len(mol2.atoms) != len(residue_atoms):
+        mol2_hydrogens = sum(1 for atom in mol2.atoms if _element_from_mol2(atom) == "H")
+        raise Mol2Error(
+            f"{label} has {len(residue_atoms)} atoms in the structure, {hydrogens} of "
+            f"them hydrogens, and the mol2 has {len(mol2.atoms)}, {mol2_hydrogens} of "
+            "them hydrogens. Its charges are taken atom for atom, so it has to list "
+            "exactly the residue's atoms, hydrogens included"
+            + (
+                ": the structure has none on this residue, so it needs the same "
+                "hydrogens the mol2 has, as a pose written with all its hydrogens does."
+                if hydrogens == 0 and mol2_hydrogens
+                else "."
+            )
+        )
+    _validate_element_order(mol2.atoms, residue_atoms, label)
+    deviation = _max_coordinate_deviation(mol2.atoms, residue_atoms)
+    if deviation > COORDINATE_TOLERANCE_ANGSTROM:
+        raise Mol2Error(
+            f"The mol2's atoms are up to {deviation:.2f} A from {label}'s in the "
+            f"structure, and at most {COORDINATE_TOLERANCE_ANGSTROM:.2f} A is "
+            "allowed: it describes another pose. Write it from this structure's "
+            "coordinates."
+        )
+    if net_charge is not None and abs(mol2.total_charge - net_charge) > CHARGE_SUM_TOLERANCE + 1.0e-9:
+        raise Mol2Error(
+            f"The mol2's charges add up to {mol2.total_charge:+.3f}, and {label}'s "
+            f"net charge is {f'{net_charge:+d}' if net_charge else '0'}. Either the net charge or the file is "
+            "for another protonation state."
+        )
 
 
 def _parse_atom_line(line: str, path: Path) -> Mol2Atom:

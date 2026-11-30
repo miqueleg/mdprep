@@ -32,6 +32,9 @@ const state = {
   structureText: null,
   structureName: null,
   pdbId: null, // set only when fetched from RCSB
+  // Files the answers name, uploaded here: where the manifest names each ->
+  // its text. They go into the bundle beside the manifest.
+  files: {},
   viewer: null,
   // Set when the browser could not hold the protein's cartoon: it is drawn
   // as lines instead, a fortieth of the memory.
@@ -148,6 +151,23 @@ def mdprep_rename(text, name, renames_json):
     structure = read_structure(name)
     renamed = rename_residues(structure, json.loads(renames_json))
     return render_pdb(renamed)
+
+
+def mdprep_store_file(decision_id, text):
+    """Keep an uploaded file where the manifest will name it, and say where.
+
+    Under the question's subject, not the name it was uploaded with: two
+    ligands' files are both "ligand.mol2" more often than not. The answer is
+    then a path like any a terminal would give, so the same check reads it.
+    """
+    import os
+    decision = _PLAN["plan"].by_id(decision_id)
+    suffix = decision.file_types[0] if decision.file_types else ""
+    os.makedirs(decision.section, exist_ok=True)
+    path = f"{decision.section}/{decision_id.split('.')[1]}{suffix}"
+    with open(path, "w") as handle:
+        handle.write(text)
+    return path
 
 
 def mdprep_proposals(answers_json):
@@ -301,6 +321,7 @@ async function loadStructure(text, name, pdbId = null) {
   // into this bundle, including whether it was already downloaded.
   state.downloaded = false;
   state.answers = {};
+  state.files = {};
   state.order = [];
   state.index = 0;
   setStatus(`Loaded ${name}.`);
@@ -341,10 +362,10 @@ function offerResidueRename(blocked, text, name) {
   const becomes = [
     ...new Set(residues.map((item) => `${item.resname} \u2192 ${item.new_resname}`)),
   ];
-  el("rename-message").textContent = blocked.message;
+  el("rename-message").textContent = prose(blocked.message);
   el("rename-detail").textContent =
     `${residues.length} residue${residues.length === 1 ? "" : "s"}: ` +
-    residues.map((item) => item.display).join(", ") +
+    residues.map((item) => prose(item.display)).join(", ") +
     `. Every copy of ${targets.join(" and ")} listed here is renamed; the ` +
     "protein's own residues of the same name are not touched.";
   const button = el("rename-apply");
@@ -414,10 +435,12 @@ function renderFindings() {
   }
   el("findings").innerHTML =
     `<table>${rows
-      .map(([k, v]) => `<tr><th>${k}</th><td>${escapeHtml(String(v))}</td></tr>`)
+      .map(([k, v]) => `<tr><th>${k}</th><td>${escapeHtml(prose(v))}</td></tr>`)
       .join("")}</table>` +
     (f.structure_warnings.length
-      ? `<p class="warn">${f.structure_warnings.map(escapeHtml).join("<br>")}</p>`
+      ? `<p class="warn">${f.structure_warnings
+          .map((warning) => escapeHtml(prose(warning)))
+          .join("<br>")}</p>`
       : "");
 }
 
@@ -755,10 +778,13 @@ function renderCurrentQuestion() {
     buildManifest();
     return;
   }
-  el("question-text").textContent = decision.question;
-  el("question-why").textContent = decision.why;
+  el("question-text").textContent = prose(decision.question);
+  // The question as shown is tidied for a page; which decision it is, is
+  // said here.
+  el("question-text").dataset.decisionId = decision.id;
+  el("question-why").textContent = prose(decision.why);
   el("question-evidence").innerHTML = decision.evidence
-    .map((item) => `<li>${escapeHtml(item)}</li>`)
+    .map((item) => `<li>${escapeHtml(prose(item))}</li>`)
     .join("");
   el("answer-error").textContent = "";
 
@@ -777,7 +803,7 @@ function renderCurrentQuestion() {
       : decision.requires_user_input
         ? "This cannot be guessed from the structure, so there is no default."
         : "";
-  el("blocking-note").textContent = note;
+  el("blocking-note").textContent = prose(note);
   el("blocking-note").classList.toggle("visible", note !== "");
 
   const total = decisions.length;
@@ -828,8 +854,8 @@ function renderAnswerInput(decision) {
       wrapper.innerHTML =
         `<input type="radio" name="answer" id="${id}" value="${escapeHtml(choice.value)}"` +
         `${String(value) === choice.value ? " checked" : ""}>` +
-        `<span><strong>${escapeHtml(choice.label)}</strong>` +
-        `<em>${escapeHtml(choice.detail)}</em></span>`;
+        `<span><strong>${escapeHtml(prose(choice.label))}</strong>` +
+        `<em>${escapeHtml(prose(choice.detail))}</em></span>`;
       area.appendChild(wrapper);
     });
     return;
@@ -842,8 +868,8 @@ function renderAnswerInput(decision) {
       wrapper.innerHTML =
         `<input type="checkbox" name="answer-multi" value="${escapeHtml(choice.value)}"` +
         `${ticked.has(choice.value) ? " checked" : ""}>` +
-        `<span><strong>${escapeHtml(choice.label)}</strong>` +
-        `<em>${escapeHtml(choice.detail)}</em></span>`;
+        `<span><strong>${escapeHtml(prose(choice.label))}</strong>` +
+        `<em>${escapeHtml(prose(choice.detail))}</em></span>`;
       // The viewer follows the ticks, so what is left out is seen to be.
       wrapper.querySelector("input").addEventListener("change", () => focusOn(decision));
       area.appendChild(wrapper);
@@ -865,6 +891,10 @@ function renderAnswerInput(decision) {
     });
     return;
   }
+  if ((decision.file_types || []).length) {
+    renderFileInput(decision, existing);
+    return;
+  }
   const input = document.createElement("input");
   input.type = decision.kind === "text" ? "text" : "number";
   if (decision.kind === "integer") input.step = "1";
@@ -884,7 +914,48 @@ function renderAnswerInput(decision) {
   input.focus();
 }
 
+// A question whose answer is a file: the browser has no path to type, so the
+// file is uploaded, kept where the manifest will name it, and that place is
+// the answer. Checked against the structure like any answer, at Next.
+function renderFileInput(decision, existing) {
+  const area = el("answer-area");
+  const input = document.createElement("input");
+  input.type = "file";
+  input.id = "answer-file";
+  input.accept = decision.file_types.join(",");
+  const chosen = document.createElement("p");
+  chosen.className = "hint";
+  chosen.id = "answer-file-name";
+  if (existing !== undefined && state.files[existing] !== undefined) {
+    input.dataset.stored = existing;
+    chosen.textContent = `Using the file you gave (${existing}). Choose another to replace it.`;
+  }
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    if (!file) return;
+    delete input.dataset.stored;
+    chosen.textContent = `Reading ${file.name}\u2026`;
+    const text = await file.text();
+    const storeFn = state.pyodide.globals.get("mdprep_store_file");
+    try {
+      const path = storeFn(decision.id, text);
+      state.files[path] = text;
+      input.dataset.stored = path;
+      chosen.textContent = `${file.name}, kept as ${path} beside the manifest.`;
+    } catch (error) {
+      chosen.textContent = "";
+      el("answer-error").textContent = `${file.name} could not be read: ${error.message}`;
+    } finally {
+      storeFn.destroy();
+    }
+  });
+  area.appendChild(input);
+  area.appendChild(chosen);
+}
+
 function readAnswer() {
+  const file = el("answer-file");
+  if (file) return file.dataset.stored || "";
   const boxes = [...document.querySelectorAll('input[name="answer-multi"]')];
   if (boxes.length) return boxes.filter((box) => box.checked).map((box) => box.value);
   const checked = document.querySelector('input[name="answer"]:checked');
@@ -900,8 +971,9 @@ function onNext() {
   if (raw === "") {
     const fallback = (state.proposal ? state.proposal.value : null) ?? decision.default;
     if (fallback === null || fallback === undefined) {
-      el("answer-error").textContent =
-        "This question has no default. Please give a value.";
+      el("answer-error").textContent = (decision.file_types || []).length
+        ? "Choose the file to upload."
+        : "This question has no default. Please give a value.";
       return;
     }
     state.answers[decision.id] = fallback;
@@ -913,7 +985,7 @@ function onNext() {
   // did it, rather than at Finish after a spin question nobody can answer.
   const conflict = conflictAt(decision);
   if (conflict) {
-    el("answer-error").textContent = conflict;
+    el("answer-error").textContent = prose(conflict);
     return;
   }
   state.index += 1;
@@ -977,7 +1049,7 @@ function buildManifest() {
     }
     state.index = offending >= 0 ? offending : Math.max(0, decisions.length - 1);
     renderCurrentQuestion();
-    el("answer-error").textContent = result.error;
+    el("answer-error").textContent = prose(result.error);
     return;
   }
 
@@ -995,7 +1067,7 @@ function buildManifest() {
     // against the residue it is for, and a wrong one silently changes the
     // chemistry. It is reported so it can be added and reviewed in the file.
     warnings.push(`<p class="warn">This structure resolved no hydrogens on
-      ${result.ligands_needing_hydrogens.map(escapeHtml).join(", ")}. mdprep
+      ${result.ligands_needing_hydrogens.map((item) => escapeHtml(prose(item))).join(", ")}. mdprep
       will not guess a ligand's protonation, so add a <code>smiles:</code> to
       each of those blocks &mdash; or hydrogens to the input &mdash; before
       running. See docs/ligands.md.</p>`);
@@ -1008,9 +1080,8 @@ function buildManifest() {
       <ul class="note">${result.renames
         .map(
           (item) =>
-            `<li>${escapeHtml(
-              `${item.selector.chain}:${item.selector.resname}${item.selector.resid}`,
-            )} &rarr; ${escapeHtml(item.resname)}: ${escapeHtml(item.reason)}</li>`,
+            `<li>${escapeHtml(selectorLabel(item.selector))} &rarr; ` +
+            `${escapeHtml(item.resname)}: ${escapeHtml(prose(item.reason))}</li>`,
         )
         .join("")}</ul>`);
   }
@@ -1018,9 +1089,9 @@ function buildManifest() {
     const first = result.overlapping_waters[0];
     warnings.push(`<p class="note">${result.overlapping_waters.length} crystal
       water${result.overlapping_waters.length === 1 ? "" : "s"} left out for sitting
-      on another atom, closer than any hydrogen bond -- for example
-      ${escapeHtml(`${first.selector.chain}:${first.selector.resname}${first.selector.resid}`)}:
-      ${escapeHtml(first.reason.replace(/^crystal water /, ""))}. Each is listed in the
+      on another atom, closer than any hydrogen bond &mdash; for example
+      ${escapeHtml(selectorLabel(first.selector))}:
+      ${escapeHtml(prose(first.reason.replace(/^crystal water /, "")))}. Each is listed in the
       manifest under <code>structure.remove_residues</code>; the solvent box fills
       their place.</p>`);
   }
@@ -1046,7 +1117,7 @@ function renderColabCell(result) {
   // Cell 2: get the inputs in place and run.
   let intro;
   let runLines;
-  if (state.pdbId) {
+  if (state.pdbId && !bundleFiles().length) {
     intro =
       `Your structure is in the PDB, so this re-downloads ${state.pdbId} by ID. ` +
       "Nothing needs uploading.";
@@ -1066,9 +1137,11 @@ function renderColabCell(result) {
     ];
   } else {
     intro =
-      "Your structure is not in the PDB, so download the bundle above and " +
+      (state.pdbId
+        ? "Your mol2 file is not in the PDB, so download the bundle above and "
+        : "Your structure is not in the PDB, so download the bundle above and ") +
       "upload it when this cell asks. That is what guarantees Colab prepares " +
-      "the same file this page planned.";
+      "the same files this page planned.";
     runLines = [
       "import zipfile",
       "from google.colab import files",
@@ -1104,6 +1177,7 @@ async function downloadBundle() {
   const files = [
     [state.structureName, state.structureText],
     ["system.yaml", el("manifest-yaml").textContent],
+    ...bundleFiles(),
     ["README.txt", bundleReadme()],
   ];
   const blob = makeStoredZip(files);
@@ -1118,18 +1192,28 @@ async function downloadBundle() {
     "Downloaded. Extract the zip and run: mdprep prepare system.yaml";
 }
 
+// The uploaded files the answers in the manifest name, as [path, text].
+function bundleFiles() {
+  return applicableDecisions()
+    .filter((decision) => (decision.file_types || []).length)
+    .map((decision) => state.answers[decision.id])
+    .filter((path) => path !== undefined && state.files[path] !== undefined)
+    .map((path) => [path, state.files[path]]);
+}
+
 function bundleReadme() {
   return [
     "mdprep input bundle",
     "",
     `structure: ${state.structureName}`,
     "manifest:  system.yaml",
+    ...bundleFiles().map(([path]) => `file:      ${path}`),
     "",
     "Extract this zip and run, from the directory it extracted into:",
     "    mdprep prepare system.yaml",
     "",
-    "The manifest references the structure by the name above, so keep them",
-    "together in the same directory.",
+    "The manifest references these files by the names above, so keep them",
+    "together, as they are, in the same directory.",
     "",
     "Output goes to the directory named under project.output_dir, relative",
     "to wherever you run the command. Change it there if you want it",
@@ -1138,6 +1222,22 @@ function bundleReadme() {
 }
 
 /* ------------------------------------------------------------------ utils */
+
+// mdprep writes for a terminal: "--" for a dash, and <blank> for the chain of
+// a residue the file gives no chain letter. On a page both read as typing
+// errors, so text from mdprep is shown through this.
+function prose(text) {
+  return String(text ?? "")
+    .replace(/<blank>:/g, "")
+    .replace(/<blank>/g, "no chain")
+    .replace(/(\w)--(\w)/g, "$1\u2013$2")
+    .replace(/ -- /g, " \u2014 ");
+}
+
+// A residue as a selector names it, without a chain it does not have.
+function selectorLabel(selector) {
+  return `${selector.chain ? `${selector.chain}:` : ""}${selector.resname}${selector.resid}`;
+}
 
 function escapeHtml(text) {
   const div = document.createElement("div");
@@ -1277,3 +1377,4 @@ window.addEventListener("beforeunload", (event) => {
 window.mdprepState = state;
 window.renderColabCellForTest = renderColabCell;
 window.storedZipBytesForTest = storedZipBytes;
+window.bundleFilesForTest = bundleFiles;

@@ -64,8 +64,9 @@ try {
     // re-deriving which decision is visible: duplicating the page's own
     // condition logic here is how this driver silently answers the wrong one.
     const q = await page.evaluate(() => {
-      const text = document.getElementById("question-text").textContent;
-      const match = window.mdprepState.plan.decisions.find((d) => d.question === text);
+      const node = document.getElementById("question-text");
+      const text = node.textContent;
+      const match = window.mdprepState.plan.decisions.find((d) => d.id === node.dataset.decisionId);
       return { id: match ? match.id : null, text };
     });
     if (!q.id) { report.unanswered.push(`no decision matches: ${q.text}`); }
@@ -87,12 +88,21 @@ try {
     });
     report.asked.push({
       id: q.id,
+      // As the page shows it.
+      text: q.text,
       answered: answer !== undefined ? String(answer) : null,
       note,
       prefilled,
       selected,
     });
-    if (answer !== undefined) {
+    // A file is uploaded, as a student would: the answer names it on disk.
+    const fileInput = await page.$("#answer-file");
+    if (fileInput && answer !== undefined) {
+      await fileInput.uploadFile(String(answer));
+      await page.waitForFunction(
+        () => Boolean(document.getElementById("answer-file").dataset.stored),
+        { timeout: 30000, polling: 200 });
+    } else if (answer !== undefined) {
       const ok = await page.evaluate((value) => {
         // A checklist answer names the boxes to tick; yes and no tick all or none.
         const boxes = [...document.querySelectorAll('input[name="answer-multi"]')];
@@ -130,6 +140,8 @@ try {
   }
 
   report.manifest = await page.$eval("#manifest-yaml", (n) => n.textContent).catch(() => null);
+  // What the bundle would carry beside the structure and the manifest.
+  report.bundleFiles = await page.evaluate(() => window.bundleFilesForTest().map(([path]) => path));
   report.warnings = await page.$eval("#result-warnings", (n) => n.textContent).catch(() => "");
   report.setup = await page.$eval("#colab-setup", (n) => n.textContent).catch(() => "");
   report.ok = Boolean(report.manifest);

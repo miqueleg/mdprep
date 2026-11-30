@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Fixed
+
+- Choosing "Supply my own mol2" as a ligand's charge method in the builders
+  led to a manifest that would not validate: nothing asked for the file. It
+  is now a question of its own, asked after that choice.
+  - `mdprep init --interactive` asks for the file's path. The web builder asks
+    for the file itself and puts it in the bundle, as `ligands/<id>.mol2`,
+    beside the manifest that names it. The page's own Colab cell then always
+    uses the bundle, even for a structure fetched from the PDB.
+  - The file is refused at its question when preparation would refuse it,
+    with what to change: atoms that are not the residue's (hydrogens
+    included, in the structure's order), another pose (more than 0.05 A
+    away), or charges that do not add up to the net charge.
+- The web builder no longer shows `<blank>:LIG249` for a residue the file
+  gives no chain letter, or `--` for a dash, as in "Roe--Brooks". mdprep's
+  terminal text keeps both.
+
 ### Changed
 
 - The web builder and the official Colab notebook install mdprep 0.5.7, the

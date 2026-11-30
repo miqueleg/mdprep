@@ -119,6 +119,21 @@ Two paths, because they have different constraints:
   Colab. Shipping them together is deliberate: it is what stops Colab preparing
   a different file from the one this page planned.
 
+A question whose answer is a file -- a ligand's own mol2, when its charges come
+from one -- shows a file picker, since a browser has no path to type.
+`mdprep_store_file` keeps the upload where the manifest will name it,
+`ligands/<id>.mol2`, and that path is the answer, checked against the
+structure as a terminal's path would be. The file goes into the bundle, so
+a structure fetched by ID then goes by bundle too.
+
+## Text from mdprep
+
+mdprep's questions are written for a terminal: `--` for a dash, and
+`<blank>:LIG249` for a residue the file gives no chain letter. `prose` in
+`app.js` shows them as a page would: a dash, and `LIG249`. The question on
+screen is therefore not the plan's text, so it carries its decision id in
+`data-decision-id`, which the browser tests read.
+
 ## Deployment
 
 `.github/workflows/pages.yml` builds the wheel and publishes `web/` to GitHub
